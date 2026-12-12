@@ -129,6 +129,7 @@ jobs:
           $build = 'src/cpp/build-windows-arm64-hexagon'
           New-Item -ItemType Directory -Force 'arm64-workers' | Out-Null
           Copy-Item -LiteralPath "$build/acemusic-lm.exe","$build/acemusic-audio.exe","$build/bin/llama-quantize.exe" -Destination 'arm64-workers'
+          Get-ChildItem -Path "$build/*.dll","$build/bin/*.dll" -File | Copy-Item -Destination 'arm64-workers'
       - uses: actions/upload-artifact@v4
         with:
           name: flash-windows-arm64-hexagon-host-workers
