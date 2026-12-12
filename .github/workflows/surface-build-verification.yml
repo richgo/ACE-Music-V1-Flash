@@ -116,7 +116,7 @@ jobs:
             '@echo off',
             "call `"$vcvars`" || exit /b 1",
             'cmake -S src\cpp --preset windows-arm64-hexagon || exit /b 1',
-            'cmake --build --preset windows-arm64-hexagon --parallel 3 || exit /b 1'
+            'cmake --build src\cpp\build-windows-arm64-hexagon --parallel 3 --target acemusic-lm acemusic-audio llama-quantize || exit /b 1'
           ) | Set-Content -LiteralPath $batch -Encoding ascii
           # This job compiles the host executables. DSP libraries are built and signed separately on the Surface.
           $cmakeFile = 'src/cpp/CMakeLists.txt'
