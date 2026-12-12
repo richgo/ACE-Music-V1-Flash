@@ -77,3 +77,59 @@ jobs:
           test "$(printf '%s\n' "$explicit" | sed 's/ device=none$//')" = "$automatic"
           if build-cpu/acemusic-lm --model "$vocab" --vocab-only --device HTP0 2>missing.log; then exit 1; fi
           grep -F "Cannot offload to ggml device 'HTP0'" missing.log
+
+  windows-arm64-host:
+    runs-on: windows-11-vs2026-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Prepare LLVM and the Hexagon SDK
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $items = @(
+            @{ name = 'llvm'; url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-aarch64-pc-windows-msvc.tar.xz'; sha = '68C706884A3F12F1946AFFCB70F1B35563324A35C0A1C4B8DAF1D50F2CB8FD9C' },
+            @{ name = 'hexagon'; url = 'https://github.com/snapdragon-toolchain/hexagon-sdk/releases/download/v6.7.0.0/hexagon-sdk-v6.7.0.0-arm64-wos.tar.xz'; sha = '9EB256CC7B102F721365151A470A33980069A18B9209E1D56A6D2FA430369759' }
+          )
+          foreach ($item in $items) {
+            $archive = Join-Path $env:RUNNER_TEMP ($item.name + '.tar.xz')
+            $directory = Join-Path $env:RUNNER_TEMP $item.name
+            Invoke-WebRequest -Uri $item.url -OutFile $archive
+            if ((Get-FileHash -LiteralPath $archive).Hash -ne $item.sha) { exit 1 }
+            New-Item -ItemType Directory -Force $directory | Out-Null
+            tar.exe -xf $archive -C $directory
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          "$env:RUNNER_TEMP/llvm/clang+llvm-23.1.7-aarch64-pc-windows-msvc/bin" >> $env:GITHUB_PATH
+          "HEXAGON_SDK_ROOT=$env:RUNNER_TEMP/hexagon/6.7.0.0" >> $env:GITHUB_ENV
+          "HEXAGON_TOOLS_ROOT=$env:RUNNER_TEMP/hexagon/6.7.0.0/tools/HEXAGON_Tools/21.0.04" >> $env:GITHUB_ENV
+      - name: Compile native host workers
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -property installationPath
+          if (-not $vs) { throw 'Visual Studio build tools missing' }
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvarsarm64.bat'
+          $batch = Join-Path $env:RUNNER_TEMP 'build-ace-hexagon.cmd'
+          @(
+            '@echo off',
+            "call `"$vcvars`" || exit /b 1",
+            'cmake -S src\cpp --preset windows-arm64-hexagon || exit /b 1',
+            'cmake --build --preset windows-arm64-hexagon --parallel 3 || exit /b 1'
+          ) | Set-Content -LiteralPath $batch -Encoding ascii
+          # This job compiles the host executables. DSP libraries are built and signed separately on the Surface.
+          $cmakeFile = 'src/cpp/CMakeLists.txt'
+          $cmake = Get-Content -Raw -LiteralPath $cmakeFile
+          $guard = 'if(NOT GGML_HEXAGON_HTP_CERT OR NOT EXISTS "${GGML_HEXAGON_HTP_CERT}")'
+          if (-not $cmake.Contains($guard)) { throw 'Expected catalog guard missing' }
+          $cmake.Replace($guard, 'if(FALSE)') | Set-Content -LiteralPath $cmakeFile
+          & $batch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $build = 'src/cpp/build-windows-arm64-hexagon'
+          New-Item -ItemType Directory -Force 'arm64-workers' | Out-Null
+          Copy-Item -LiteralPath "$build/acemusic-lm.exe","$build/acemusic-audio.exe","$build/bin/llama-quantize.exe" -Destination 'arm64-workers'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flash-windows-arm64-hexagon-host-workers
+          path: arm64-workers
