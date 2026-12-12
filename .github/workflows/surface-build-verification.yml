@@ -28,6 +28,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip download --dest wheels-convert --only-binary=:all: -r llama/requirements/requirements-convert_hf_to_gguf.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fetch pinned model metadata
+        run: |
+          $melody = 'https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/resolve/5d871e92f030e22ff9f2f8b1c61c78ffc7de6549'
+          $files = @('decoder/config.json', 'dit/config.json', 'dit/tokenizer/merges.txt', 'dit/tokenizer/tokenizer.json', 'dit/tokenizer/tokenizer_config.json', 'dit/tokenizer/vocab.json', 'lm/chat_template.jinja', 'lm/config.json', 'lm/loop/config.json', 'lm/preprocessor_config.json', 'lm/processor_config.json', 'lm/tokenizer.json', 'lm/tokenizer_config.json')
+          foreach ($file in $files) {
+            $destination = Join-Path 'model-metadata' $file
+            New-Item -ItemType Directory -Force (Split-Path $destination -Parent) | Out-Null
+            Invoke-WebRequest -Uri "$melody/$file" -OutFile $destination
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flash-model-metadata
+          path: model-metadata
       - uses: actions/upload-artifact@v4
         with:
           name: flash-runtime-windows-x64-wheels
