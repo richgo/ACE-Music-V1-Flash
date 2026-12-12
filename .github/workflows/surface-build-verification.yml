@@ -1,0 +1,66 @@
+name: Surface build verification
+on:
+  push:
+    branches: [surface-build-verification]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-wheels:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ed2153e708de813c35559102aed43b3085179c27
+          path: llama
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Download reproducible Windows wheels
+        run: |
+          python -c "import tomllib; from pathlib import Path; Path('runtime.txt').write_text('\n'.join(tomllib.loads(Path('pyproject.toml').read_text())['project']['dependencies']))"
+          python -m pip download --dest wheels-runtime --only-binary=:all: -r runtime.txt pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip download --dest wheels-convert --only-binary=:all: -r llama/requirements/requirements-convert_hf_to_gguf.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flash-runtime-windows-x64-wheels
+          path: wheels-runtime
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flash-conversion-windows-x64-wheels
+          path: wheels-convert
+          compression-level: 0
+      - name: Exercise C++ launcher tests on Windows x64
+        run: |
+          python -m pip install --no-index --find-links wheels-runtime -r runtime.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s src/tests -t src -p 'test_cpp_*.py'
+
+  linux-cpu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -e .
+      - run: python -m unittest discover -s src/tests -t src -p 'test_cpp_*.py'
+      - name: Build and exercise the ordinary CPU worker
+        run: |
+          cmake -S src/cpp -B build-cpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=OFF
+          cmake --build build-cpu --target acemusic-lm acemusic-audio --parallel 2
+          vocab=$(find build-cpu/_deps -name ggml-vocab-gpt-2.gguf -print -quit)
+          test -n "$vocab"
+          automatic=$(printf 'tokenize 5\nHello\n' | build-cpu/acemusic-lm --model "$vocab" --vocab-only)
+          explicit=$(printf 'tokenize 5\nHello\n' | build-cpu/acemusic-lm --model "$vocab" --vocab-only --device none)
+          test "$(printf '%s\n' "$explicit" | sed 's/ device=none$//')" = "$automatic"
+          if build-cpu/acemusic-lm --model "$vocab" --vocab-only --device HTP0 2>missing.log; then exit 1; fi
+          grep -F "Cannot offload to ggml device 'HTP0'" missing.log
